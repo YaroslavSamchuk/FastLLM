@@ -1,0 +1,48 @@
+{
+  "project": "Dory1.0-4B + Dual-Channel Modern Hopfield Memory",
+  "status": "preflight_scaffold_only",
+  "compute_budget": {
+    "initial_ccu": 200,
+    "reserve_ccu": 40,
+    "hard_spend_limit_ccu": 160,
+    "phase_0_preflight_cap_ccu": 8
+  },
+  "backbone": {
+    "model_id": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+    "dtype": "bfloat16",
+    "min_transformers_version": "5.24.0",
+    "min_gpu_memory_gib": 20,
+    "recommended_gpu": [
+      "L4",
+      "A100"
+    ]
+  },
+  "training_targets_from_spec": {
+    "phase_1_warmup_tokens": 15000000,
+    "phase_1_ccu_cap": 25,
+    "phase_2_initial_student_tokens": 45000000,
+    "phase_2_expand_only_after_budget_reforecast": 65000000,
+    "phase_2_ccu_cap_including_validation": 100
+  },
+  "data": {
+    "train_file": "train_triplets.jsonl",
+    "validation_file": "val_triplets.jsonl",
+    "candidate_count": 30,
+    "supported_modes": [
+      "dual",
+      "vec_only",
+      "null_distractor",
+      "text_replay"
+    ],
+    "loop_targets": [
+      1,
+      2,
+      4
+    ]
+  },
+  "notes": [
+    "Targets are planning values, not permission to start training.",
+    "Reforecast from live CCU rate and measured end-to-end throughput.",
+    "Do not embed the 12M-35M laptop index in Colab."
+  ]
+}

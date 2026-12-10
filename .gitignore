@@ -1,0 +1,32 @@
+# Python & tests
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & local env
+.env
+.env.*
+*.pem
+*.key
+
+# Artifacts & archives
+DORY_COLAB_STARTER.zip
+preflight_report.json
+
+# Large data, indexes, and model weights
+hf-cache/
+*.jsonl
+*.parquet
+*.safetensors
+*.gguf
+*.bin
+*.npy
+*.npz
+*.pack
+*.pt
+*.pth
+*.ckpt
+*.onnx

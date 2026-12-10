@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dory Hopfield training triplet",
+  "description": "One JSON object per line. Cross-field mode, mask, probability and is_empty rules are enforced by the companion validator.",
+  "type": "object",
+  "required": [
+    "id",
+    "mode",
+    "num_loops_target",
+    "lang",
+    "prefix_text",
+    "channel_a_text",
+    "user_query",
+    "assistant_target",
+    "teacher_full_text",
+    "cand_vectors_idx",
+    "cand_mask",
+    "hopfield_probs",
+    "query_vec_idx",
+    "is_empty",
+    "include_mem"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mode": {
+      "enum": [
+        "dual",
+        "vec_only",
+        "null_distractor",
+        "text_replay"
+      ]
+    },
+    "num_loops_target": {
+      "enum": [
+        1,
+        2,
+        4
+      ]
+    },
+    "lang": {
+      "enum": [
+        "en",
+        "uk"
+      ]
+    },
+    "prefix_text": {
+      "type": "string"
+    },
+    "channel_a_text": {
+      "type": "string"
+    },
+    "user_query": {
+      "type": "string",
+      "minLength": 1
+    },
+    "assistant_target": {
+      "type": "string",
+      "minLength": 1
+    },
+    "teacher_full_text": {
+      "type": "string"
+    },
+    "cand_vectors_idx": {
+      "type": "array",
+      "minItems": 30,
+      "maxItems": 30,
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      }
+    },
+    "cand_mask": {
+      "type": "array",
+      "minItems": 30,
+      "maxItems": 30,
+      "items": {
+        "type": "boolean"
+      }
+    },
+    "hopfield_probs": {
+      "type": "array",
+      "minItems": 30,
+      "maxItems": 30,
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      }
+    },
+    "query_vec_idx": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "is_empty": {
+      "type": "boolean"
+    },
+    "include_mem": {
+      "type": "boolean"
+    },
+    "source_repo": {
+      "type": "string"
+    },
+    "source_document": {
+      "type": "string"
+    },
+    "source_chunk_id": {
+      "type": "string"
+    },
+    "split_group": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}
