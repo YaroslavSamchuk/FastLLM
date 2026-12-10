@@ -34,6 +34,7 @@ PREFLIGHT_CAP_CCU = 8.0
 MIN_DRIVE_FREE_GIB = 10.0
 MODEL_ID = "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16"
 DRIVE_DIR = Path("/content/drive/MyDrive/DoryHopfield")
+MODEL_DIR = DRIVE_DIR / "dory-model"
 CACHE_DIR = DRIVE_DIR / "hf-cache"
 REPORT_PATH = DRIVE_DIR / "preflight_report.json"
 STAGE_HOURS = {"1": 0.75, "2": 0.50}
@@ -69,7 +70,7 @@ print("Модель:", MODEL_ID)
 code(r"""from google.colab import drive
 drive.mount("/content/drive")
 DRIVE_DIR.mkdir(parents=True, exist_ok=True)
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
 drive_free_gib = shutil.disk_usage(DRIVE_DIR).free / (1024 ** 3)
 print(f"Звіт: {REPORT_PATH} | Вільно на Drive: {drive_free_gib:.1f} GiB")
 """),
@@ -95,8 +96,9 @@ else:
     print(f"Попередня перевірка GPU: {gpu_name}; пам'ять: {gpu_mem:.1f} GiB; BF16: {bf16}")
     if not bf16 or gpu_mem < 20:
         raise RuntimeError("Зупинено до встановлення: потрібен BF16 GPU з щонайменше 20 GiB. T4 не підходить.")
+    has_local_model = (MODEL_DIR / "config.json").is_file() and any(MODEL_DIR.glob("*.safetensors"))
     snap_dirs = list((CACHE_DIR / "models--nvidia--NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16" / "snapshots").glob("*"))
-    if not snap_dirs:
+    if not has_local_model and not snap_dirs:
         raise RuntimeError("Зупинено до встановлення: локальний кеш моделі не знайдено на Drive. Спочатку виконай етап 1 на CPU.")
 
 if shutil.which("colab"):
@@ -151,7 +153,9 @@ if "dory" not in CONFIG_MAPPING_NAMES:
     raise RuntimeError(f"Встановлена версія transformers=={transformers.__version__} не підтримує архітектуру 'dory' (потрібно >=5.24.0).")
 print(f"Залежності готові: transformers=={transformers.__version__} (dory підтримується). PyTorch не перевстановлювався.")
 """),
-code(r"""from huggingface_hub import snapshot_download
+code(r"""import os
+from huggingface_hub import snapshot_download
+from safetensors import safe_open
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 def fertility(tokenizer):
@@ -173,8 +177,13 @@ def finalize_stage_budget(report_obj):
 token = read_hf_token()
 if stage == "1":
     try:
-        model_path = snapshot_download(repo_id=MODEL_ID, cache_dir=str(CACHE_DIR), token=token)
-        tokenizer = AutoTokenizer.from_pretrained(model_path, token=token)
+        # local_dir avoids POSIX symlinks that break on Google Drive FUSE
+        os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+        model_path = snapshot_download(repo_id=MODEL_ID, local_dir=str(MODEL_DIR), token=token)
+        for sf in sorted(Path(model_path).glob("*.safetensors")):
+            with safe_open(str(sf), framework="pt") as handle:
+                assert len(handle.keys()) > 0, f"Empty safetensors file: {sf}"
+        tokenizer = AutoTokenizer.from_pretrained(model_path, token=token, local_files_only=True)
         fert = fertility(tokenizer)
         elapsed_ccu = finalize_stage_budget(report)
         report.update({
@@ -209,7 +218,10 @@ else:
         raise RuntimeError("Зупинено: потрібен BF16 GPU з щонайменше 20 GiB. T4 не підходить.")
     model = None
     try:
-        model_path = snapshot_download(repo_id=MODEL_ID, cache_dir=str(CACHE_DIR), token=token, local_files_only=True)
+        if (MODEL_DIR / "config.json").is_file() and any(MODEL_DIR.glob("*.safetensors")):
+            model_path = str(MODEL_DIR)
+        else:
+            model_path = snapshot_download(repo_id=MODEL_ID, cache_dir=str(CACHE_DIR), token=token, local_files_only=True)
         tokenizer = AutoTokenizer.from_pretrained(model_path, token=token, local_files_only=True)
         fert = fertility(tokenizer)
         torch.cuda.reset_peak_memory_stats()
