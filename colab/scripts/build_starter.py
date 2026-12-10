@@ -16,8 +16,8 @@ md("""# Dory + Hopfield — Colab preflight
 
 Цей ноутбук підготує середовище й перевірить базову сумісність моделі. Він не запускає навчання.
 
-1. Вибери **CPU runtime**, запусти всі клітинки й обери етап `1`. Ноутбук перевірить вільне місце на Drive (`>= 10 GiB`), встановить залежності (`transformers>=5.24.0` з підтримкою `dory`), збереже BF16 checkpoint на Google Drive і перевірить українську токенізацію.
-2. **Від'єднай runtime**, перемкнися на **L4 або A100** (`T4` не підходить), знову запусти всі клітинки й обери етап `2`. Ноутбук перевірить GPU ще до встановлення пакетів, потім перевірить BF16, входи `inputs_embeds` (Gate 1) і коротку генерацію.
+1. Вибери **CPU runtime**, запусти всі клітинки й обери етап `1`. Ноутбук перевірить місце на Drive, встановить залежності (`transformers>=5.24.0` з підтримкою `dory`), завантажить модель на швидкий диск Colab (`/content/dory-model`), перевірить українську токенізацію і запише звіт на Drive.
+2. **Від'єднай runtime**, перемкнися на **L4 або A100** (`T4` не підходить), знову запусти всі клітинки й обери етап `2`. Ноутбук перевірить GPU до встановлення пакетів, завантажить модель у `/content/dory-model` (~24 с без глюків Google Drive FUSE), перевірить BF16, входи `inputs_embeds` (Gate 1) і коротку генерацію.
 
 Код у Colab писати чи редагувати не потрібно. Вводити треба лише номер етапу та числа з панелі **Resources**. Загальний бюджет — **200 CCU**, резерв — **40**, стеля витрат — **160**, на весь preflight — максимум **8 CCU**. Ставка змінюється: перевір її перед кожним етапом і **від'єднай runtime одразу після завершення**.
 
@@ -34,8 +34,7 @@ PREFLIGHT_CAP_CCU = 8.0
 MIN_DRIVE_FREE_GIB = 10.0
 MODEL_ID = "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16"
 DRIVE_DIR = Path("/content/drive/MyDrive/DoryHopfield")
-MODEL_DIR = DRIVE_DIR / "dory-model"
-CACHE_DIR = DRIVE_DIR / "hf-cache"
+MODEL_DIR = Path("/content/dory-model")
 REPORT_PATH = DRIVE_DIR / "preflight_report.json"
 STAGE_HOURS = {"1": 0.75, "2": 0.50}
 
@@ -71,8 +70,8 @@ code(r"""from google.colab import drive
 drive.mount("/content/drive")
 DRIVE_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
-drive_free_gib = shutil.disk_usage(DRIVE_DIR).free / (1024 ** 3)
-print(f"Звіт: {REPORT_PATH} | Вільно на Drive: {drive_free_gib:.1f} GiB")
+local_free_gib = shutil.disk_usage("/content").free / (1024 ** 3)
+print(f"Звіт: {REPORT_PATH} | Вільно на /content: {local_free_gib:.1f} GiB")
 """),
 code(r"""import torch
 
@@ -82,8 +81,8 @@ if stage not in {"1", "2"}:
 stage_name = "cpu_download" if stage == "1" else "gpu_gate1"
 
 if stage == "1":
-    if drive_free_gib < MIN_DRIVE_FREE_GIB:
-        raise RuntimeError(f"Зупинено до встановлення: на Drive вільно {drive_free_gib:.1f} GiB, потрібно щонайменше {MIN_DRIVE_FREE_GIB:.0f} GiB.")
+    if local_free_gib < MIN_DRIVE_FREE_GIB:
+        raise RuntimeError(f"Зупинено до встановлення: на /content вільно {local_free_gib:.1f} GiB, потрібно щонайменше {MIN_DRIVE_FREE_GIB:.0f} GiB.")
     if not read_hf_token():
         print("Попередження: Secret HF_TOKEN не знайдено. Якщо репозиторій gated, завантаження впаде; додай HF_TOKEN у Secrets.")
 else:
@@ -96,10 +95,8 @@ else:
     print(f"Попередня перевірка GPU: {gpu_name}; пам'ять: {gpu_mem:.1f} GiB; BF16: {bf16}")
     if not bf16 or gpu_mem < 20:
         raise RuntimeError("Зупинено до встановлення: потрібен BF16 GPU з щонайменше 20 GiB. T4 не підходить.")
-    has_local_model = (MODEL_DIR / "config.json").is_file() and any(MODEL_DIR.glob("*.safetensors"))
-    snap_dirs = list((CACHE_DIR / "models--nvidia--NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16" / "snapshots").glob("*"))
-    if not has_local_model and not snap_dirs:
-        raise RuntimeError("Зупинено до встановлення: локальний кеш моделі не знайдено на Drive. Спочатку виконай етап 1 на CPU.")
+    if local_free_gib < MIN_DRIVE_FREE_GIB:
+        raise RuntimeError(f"Зупинено до встановлення: на /content вільно {local_free_gib:.1f} GiB, потрібно щонайменше {MIN_DRIVE_FREE_GIB:.0f} GiB.")
 
 if shutil.which("colab"):
     try:
@@ -218,10 +215,11 @@ else:
         raise RuntimeError("Зупинено: потрібен BF16 GPU з щонайменше 20 GiB. T4 не підходить.")
     model = None
     try:
-        if (MODEL_DIR / "config.json").is_file() and any(MODEL_DIR.glob("*.safetensors")):
-            model_path = str(MODEL_DIR)
+        if not ((MODEL_DIR / "config.json").is_file() and any(MODEL_DIR.glob("*.safetensors"))):
+            os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+            model_path = snapshot_download(repo_id=MODEL_ID, local_dir=str(MODEL_DIR), token=token)
         else:
-            model_path = snapshot_download(repo_id=MODEL_ID, cache_dir=str(CACHE_DIR), token=token, local_files_only=True)
+            model_path = str(MODEL_DIR)
         tokenizer = AutoTokenizer.from_pretrained(model_path, token=token, local_files_only=True)
         fert = fertility(tokenizer)
         torch.cuda.reset_peak_memory_stats()

@@ -295,14 +295,17 @@ def assemble_dual_channel_batch(
 def chunked_ce_and_kd_loss(
     student_hidden: torch.Tensor,
     student_labels: torch.Tensor,
-    lm_weight: torch.Tensor,
+    lm_weight,
     teacher_hidden: torch.Tensor | None = None,
     teacher_labels: torch.Tensor | None = None,
     chunk_tokens: int = 256,
     kd_weight: float = 0.5,
     loss_normalizer: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Memory-bounded CE + aligned Self-KD KL loss over full vocabulary."""
+    """Memory-bounded CE + aligned Self-KD KL loss over full vocabulary.
+
+    `lm_weight` may be a `[V, D]` weight tensor or a callable/nn.Module (`model.lm_head`).
+    """
     s_shift_h = student_hidden[:, :-1, :]
     s_shift_lbl = student_labels[:, 1:]
     s_valid = s_shift_lbl != -100
@@ -325,12 +328,26 @@ def chunked_ce_and_kd_loss(
         t_h = t_shift_h[t_valid].detach()
         assert t_h.shape[0] == n_tok, f"Aligned target token mismatch: student={n_tok}, teacher={t_h.shape[0]}"
 
+    is_tensor_weight = isinstance(lm_weight, torch.Tensor)
+    if is_tensor_weight:
+        head_dtype = lm_weight.dtype
+        head_requires_grad = lm_weight.requires_grad
+    else:
+        params = list(lm_weight.parameters()) if isinstance(lm_weight, nn.Module) else []
+        head_dtype = params[0].dtype if params else student_hidden.dtype
+        head_requires_grad = any(p.requires_grad for p in params)
+
+    def _project_logits(h_c: torch.Tensor) -> torch.Tensor:
+        if is_tensor_weight:
+            return F.linear(h_c.to(head_dtype), lm_weight).float()
+        return lm_weight(h_c.to(head_dtype)).float()
+
     def _chunk_fn(sh_c: torch.Tensor, tgt_c: torch.Tensor, th_c: torch.Tensor | None):
-        s_logits = F.linear(sh_c.to(lm_weight.dtype), lm_weight).float()
+        s_logits = _project_logits(sh_c)
         ce_c = F.cross_entropy(s_logits, tgt_c, reduction="sum")
         if th_c is not None:
             with torch.no_grad():
-                t_logits = F.linear(th_c.to(lm_weight.dtype), lm_weight).float()
+                t_logits = _project_logits(th_c)
                 t_log_p = F.log_softmax(t_logits, dim=-1)
             s_log_p = F.log_softmax(s_logits, dim=-1)
             kl_c = F.kl_div(s_log_p, t_log_p, log_target=True, reduction="sum")
@@ -345,7 +362,7 @@ def chunked_ce_and_kd_loss(
         sh_c = s_h[start:end]
         tgt_c = tgt[start:end]
         th_c = t_h[start:end] if t_h is not None else None
-        if sh_c.requires_grad or lm_weight.requires_grad:
+        if sh_c.requires_grad or head_requires_grad:
             ce_c, kl_c = checkpoint(_chunk_fn, sh_c, tgt_c, th_c, use_reentrant=False)
         else:
             ce_c, kl_c = _chunk_fn(sh_c, tgt_c, th_c)
