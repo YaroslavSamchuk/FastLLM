@@ -333,7 +333,17 @@ class EmbedderBackend:
         try:
             from sentence_transformers import SentenceTransformer
 
-            self.model = SentenceTransformer(model_name, device=device, trust_remote_code=True)
+            st_dtype = torch.bfloat16 if ("cuda" in str(device) and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float32
+            try:
+                self.model = SentenceTransformer(
+                    model_name, device=device, trust_remote_code=True,
+                    model_kwargs={"dtype": st_dtype},
+                )
+            except TypeError:
+                self.model = SentenceTransformer(model_name, device=device, trust_remote_code=True)
+                if st_dtype != torch.float32:
+                    self.model = self.model.to(st_dtype)
+            self.model.max_seq_length = 512
             self.mode = "sentence_transformers"
             return
         except Exception:
@@ -341,8 +351,9 @@ class EmbedderBackend:
         try:
             from transformers import AutoModel, AutoTokenizer
 
+            st_dtype = torch.bfloat16 if ("cuda" in str(device) and torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float32
             self.tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
-            self.model = AutoModel.from_pretrained(model_name, trust_remote_code=True).to(device).eval()
+            self.model = AutoModel.from_pretrained(model_name, trust_remote_code=True, dtype=st_dtype).to(device).eval()
             self.mode = "transformers"
             return
         except Exception as exc:
@@ -350,12 +361,14 @@ class EmbedderBackend:
                 raise RuntimeError(f"Failed to load embedder {model_name!r}: {exc}") from exc
 
     @torch.inference_mode()
-    def encode(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
+    def encode(self, texts: list[str], batch_size: int = 16) -> np.ndarray:
         if not texts:
             return np.zeros((0, self.d_enc), dtype=np.float32)
         if self.mode == "sentence_transformers":
             emb = self.model.encode(texts, batch_size=batch_size, normalize_embeddings=False, show_progress_bar=False)
             arr = np.asarray(emb, dtype=np.float32)[:, : self.d_enc]
+            if "cuda" in str(self.device) and torch.cuda.is_available():
+                torch.cuda.empty_cache()
         elif self.mode == "transformers":
             outs = []
             for start in range(0, len(texts), batch_size):
