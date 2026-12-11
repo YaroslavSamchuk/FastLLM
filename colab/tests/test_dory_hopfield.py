@@ -16,6 +16,7 @@ sys.path.insert(0, str(COLAB_DIR / "scripts"))
 import dory_hopfield as dh  # noqa: E402
 import dory_lora as dl  # noqa: E402
 import forecast_ccu as fc  # noqa: E402
+import build_dataset as bd  # noqa: E402
 import prepare_smoke_triplets as pst  # noqa: E402
 import train_dory_hopfield as tdh  # noqa: E402
 import validate_triplets as vt  # noqa: E402
@@ -380,3 +381,34 @@ def test_validate_triplets_and_ccu_forecast():
 
     f_over = fc.compute_forecast(198.0, 13.1, 800.0, 15_000_000, 45_000_000, 15.0, 1.15, cfg)
     assert f_over["fits_200_ccu_budget"] is False
+
+
+def test_build_dataset_no_leakage_and_bm25(tmp_path: Path):
+    toks = bd.tokenize_code_bm25("getUserID_v2")
+    assert "getuserid_v2" in toks
+    assert "user" in toks
+
+    repo_dir = tmp_path / "sample_repo"
+    repo_dir.mkdir()
+    for i in range(6):
+        (repo_dir / f"mod_{i}.py").write_text(
+            f"def func_{i}(x):\n    '''Helper function {i} for Dory Hopfield cache eviction.'''\n    return x + {i}\n",
+            encoding="utf-8",
+        )
+    out_dir = tmp_path / "ds_out"
+    summary = bd.build_dataset(
+        [repo_dir],
+        out_dir,
+        embedder_name="hash",
+        d_enc=32,
+        val_ratio=0.33,
+        allow_hash_fallback=True,
+    )
+    assert summary["train_rows"] > 0 and summary["val_rows"] > 0
+    tr_docs = {json.loads(ln)["source_document"] for ln in (out_dir / "train_triplets.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()}
+    va_docs = {json.loads(ln)["source_document"] for ln in (out_dir / "val_triplets.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()}
+    assert tr_docs.isdisjoint(va_docs)
+
+    ds = tdh.TripletJsonlDataset(out_dir / "train_triplets.jsonl", _FakeTokenizer(), out_dir / "vector_pool.npy", d_enc=32, max_seq_len=128)
+    item = ds[0]
+    assert item["cand_vecs"].shape == (30, 32)

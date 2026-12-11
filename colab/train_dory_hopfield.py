@@ -89,6 +89,19 @@ class CCUBudgetGuard:
         return self.elapsed_ccu() >= self.max_allowed_this_run
 
 
+def enable_activation_checkpointing(dory_model: nn.Module) -> None:
+    """Enable block activation checkpointing using current transformers API with fallback."""
+    for attr in ("activation_checkpointing_enable", "gradient_checkpointing_enable"):
+        fn = getattr(dory_model, attr, None)
+        if fn is None:
+            continue
+        try:
+            fn(gradient_checkpointing_kwargs={"use_reentrant": False})
+        except TypeError:
+            fn()
+        return
+
+
 def get_backbone_and_head(dory_model: nn.Module) -> tuple[nn.Module, nn.Module]:
     backbone = getattr(dory_model, "model", None) or getattr(dory_model, "backbone", None) or dory_model
     lm_head = dory_model.get_output_embeddings() if hasattr(dory_model, "get_output_embeddings") else getattr(dory_model, "lm_head", None)
@@ -417,14 +430,10 @@ def run_gate0(
             chk_loss, _, _ = chunked_ce_and_kd_loss(hidden, test_lbl, lm_head, chunk_tokens=16)
             parity_diff = abs(ref_loss - float(chk_loss.item()))
 
-    # Freeze backbone params and enable gradient checkpointing (.train() required by HF GradientCheckpointingLayer)
+    # Freeze backbone params and enable activation checkpointing (.train() required by HF GradientCheckpointingLayer)
     for p in dory_model.parameters():
         p.requires_grad_(False)
-    if hasattr(dory_model, "gradient_checkpointing_enable"):
-        try:
-            dory_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        except TypeError:
-            dory_model.gradient_checkpointing_enable()
+    enable_activation_checkpointing(dory_model)
     dory_model.train()
     projector.train()
 
@@ -583,11 +592,7 @@ def train_phase(
         replaced = apply_axis_norm_lora(dory_model, r=16, lora_alpha=32.0)
         print(f"Attached AxisNormLinearLoRA to {len(replaced)} linear layers.")
 
-    if hasattr(dory_model, "gradient_checkpointing_enable"):
-        try:
-            dory_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        except TypeError:
-            dory_model.gradient_checkpointing_enable()
+    enable_activation_checkpointing(dory_model)
 
     param_groups = build_optimizer_param_groups(
         projector,
@@ -723,8 +728,8 @@ def main() -> int:
     parser.add_argument("--available-ccu", type=float, required=True)
     parser.add_argument("--rate", type=float, required=True, help="Live CCU/hour from Colab Resources")
     parser.add_argument("--seq-len", type=int, default=1024)
-    parser.add_argument("--batch-size", type=int, default=1)
-    parser.add_argument("--grad-accum", type=int, default=16)
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--target-tokens", type=int)
     parser.add_argument("--d-enc", type=int, default=384)
     parser.add_argument("--d-res", type=int, default=512)
