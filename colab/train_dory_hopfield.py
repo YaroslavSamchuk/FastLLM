@@ -718,11 +718,12 @@ def train_phase(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=["gate0", "phase1", "phase2", "merge"], required=True)
+    parser.add_argument("--mode", choices=["gate0", "phase1", "phase2", "rlvr", "merge"], required=True)
     parser.add_argument("--model-dir", type=Path, default=Path("/content/dory-model"))
     parser.add_argument("--drive-dir", type=Path, default=Path("/content/drive/MyDrive/DoryHopfield"))
     parser.add_argument("--train-jsonl", type=Path)
     parser.add_argument("--val-jsonl", type=Path)
+    parser.add_argument("--rlvr-jsonl", type=Path)
     parser.add_argument("--vector-pool", type=Path)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--available-ccu", type=float, required=True)
@@ -731,6 +732,7 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--target-tokens", type=int)
+    parser.add_argument("--max-steps", type=int, default=100)
     parser.add_argument("--d-enc", type=int, default=384)
     parser.add_argument("--d-res", type=int, default=512)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
@@ -779,6 +781,26 @@ def main() -> int:
         tokenizer.save_pretrained(out_dir)
         torch.save(projector.state_dict(), out_dir / "hopfield_projector.pt")
         print(f"Merged {len(merged)} LoRA layers -> {out_dir}")
+        return 0
+
+    if args.mode == "rlvr":
+        from rlvr_grpo import run_rlvr_grpo
+
+        assert args.rlvr_jsonl is not None and args.rlvr_jsonl.is_file(), "--rlvr-jsonl required for --mode rlvr"
+        for p in dory_model.parameters():
+            p.requires_grad_(False)
+        apply_axis_norm_lora(dory_model, r=16, lora_alpha=32.0)
+        enable_activation_checkpointing(dory_model)
+        opt = torch.optim.AdamW(build_optimizer_param_groups(projector, dory_model, base_lr=5e-5, recurrent_lr_mult=0.25))
+        if args.resume is not None and args.resume.is_file():
+            load_adapter_checkpoint(args.resume, projector, dory_model, map_location=device, load_optimizer=False)
+        guard = CCUBudgetGuard(args.available_ccu, args.rate, phase_cap_ccu=20.0, config=cfg)
+        res = run_rlvr_grpo(
+            dory_model, tokenizer, args.rlvr_jsonl, opt,
+            budget_guard=guard, checkpoint_dir=ckpt_dir, projector=projector, device=device, max_steps=args.max_steps,
+        )
+        (args.drive_dir / "rlvr_report.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     assert args.train_jsonl is not None, "--train-jsonl required for phase1/phase2"

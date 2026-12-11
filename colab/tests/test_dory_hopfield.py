@@ -15,9 +15,12 @@ sys.path.insert(0, str(COLAB_DIR / "scripts"))
 
 import dory_hopfield as dh  # noqa: E402
 import dory_lora as dl  # noqa: E402
+import export_gguf as eg  # noqa: E402
 import forecast_ccu as fc  # noqa: E402
 import build_dataset as bd  # noqa: E402
+import local_code_agent as lca  # noqa: E402
 import prepare_smoke_triplets as pst  # noqa: E402
+import rlvr_grpo as rg  # noqa: E402
 import train_dory_hopfield as tdh  # noqa: E402
 import validate_triplets as vt  # noqa: E402
 
@@ -412,3 +415,44 @@ def test_build_dataset_no_leakage_and_bm25(tmp_path: Path):
     ds = tdh.TripletJsonlDataset(out_dir / "train_triplets.jsonl", _FakeTokenizer(), out_dir / "vector_pool.npy", d_enc=32, max_seq_len=128)
     item = ds[0]
     assert item["cand_vecs"].shape == (30, 32)
+    assert (out_dir / "imatrix_code.txt").is_file()
+
+
+def test_export_gguf_drive_copy_priority(tmp_path: Path):
+    src = tmp_path / "src"
+    dst = tmp_path / "drive_exports"
+    src.mkdir()
+    proj = src / "hopfield_projector_bf16.pt"
+    q5 = src / "dory-hopfield-q5_k_m.gguf"
+    proj.write_bytes(b"proj" * 64)
+    q5.write_bytes(b"gguf" * 64)
+    copied = eg.copy_what_fits_to_drive(
+        {"PROJECTOR_BF16": str(proj), "GGUF_Q5_K_M": str(q5)},
+        dst,
+        reserve_gib=0.0,
+    )
+    assert len(copied) == 2
+    assert (dst / "dory-hopfield-q5_k_m.gguf").is_file()
+
+
+def test_code_quality_symbol_graph_and_rlvr(tmp_path: Path):
+    good = "def solve_kv(x: int) -> int:\n    y = x * 2\n    z = y + 1\n    a = z - 3\n    b = a + 4\n    c = b * 2\n    d = c + 5\n    return d\n"
+    bad = "// auto-generated\nx = 1\n"
+    assert bd.is_high_signal_code(good, max_stars=10, min_stars=3) is True
+    assert bd.is_high_signal_code(good, max_stars=1, min_stars=3) is False
+    assert bd.is_high_signal_code(bad) is False
+
+    # Symbol graph + local agent multi-file retrieval
+    repo = tmp_path / "mini_repo"
+    repo.mkdir()
+    (repo / "defs.py").write_text("def special_hopfield_kernel(q, k):\n    return q @ k.T\n" + ("    pass\n" * 6), encoding="utf-8")
+    (repo / "caller.py").write_text("from defs import special_hopfield_kernel\ndef run_step(q, k):\n    return special_hopfield_kernel(q, k)\n" + ("    pass\n" * 6), encoding="utf-8")
+    ctx = lca.retrieve_repo_context(repo, "special_hopfield_kernel", top_k=2)
+    assert "special_hopfield_kernel" in ctx
+
+    # RLVR sandbox scoring & GRPO advantages
+    assert rg.verify_python_with_tests("```python\ndef add(a, b):\n    return a + b\n```", "assert add(2, 3) == 5") == 1.0
+    assert rg.verify_python_with_tests("def add(a, b):\n    return a - b", "assert add(2, 3) == 5") == 0.2
+    assert rg.verify_python_with_tests("def broken(", "assert True") == 0.0
+    adv = rg.compute_grpo_advantages([1.0, 0.2, 0.2, 0.0])
+    assert adv[0].item() > 0.0 and adv[3].item() < 0.0

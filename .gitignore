@@ -15,6 +15,7 @@ venv/
 # Artifacts & archives
 DORY_COLAB_STARTER.zip
 preflight_report.json
+external/
 
 # Large data, indexes, and model weights
 hf-cache/
