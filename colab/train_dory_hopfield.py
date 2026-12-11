@@ -109,6 +109,8 @@ def forward_backbone_hidden(
     """Run Dory backbone without materializing full-vocab logits, pinning num_loops cleanly."""
     backbone, _ = get_backbone_and_head(dory_model)
     sig_params = inspect.signature(backbone.forward).parameters
+    if attention_mask is not None and bool(attention_mask.all()):
+        attention_mask = None
     kwargs: dict[str, Any] = {
         "attention_mask": attention_mask,
         "use_cache": False,
@@ -415,6 +417,17 @@ def run_gate0(
             chk_loss, _, _ = chunked_ce_and_kd_loss(hidden, test_lbl, lm_head, chunk_tokens=16)
             parity_diff = abs(ref_loss - float(chk_loss.item()))
 
+    # Freeze backbone params and enable gradient checkpointing (.train() required by HF GradientCheckpointingLayer)
+    for p in dory_model.parameters():
+        p.requires_grad_(False)
+    if hasattr(dory_model, "gradient_checkpointing_enable"):
+        try:
+            dory_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        except TypeError:
+            dory_model.gradient_checkpointing_enable()
+    dory_model.train()
+    projector.train()
+
     # 2) Real end-to-end training step throughput (with teacher pass + projector backward)
     opt = torch.optim.AdamW(build_optimizer_param_groups(projector, dory_model, base_lr=1e-4))
     loops_schedule = [2, 4, 1, 2, 2, 4]
@@ -422,6 +435,7 @@ def run_gate0(
     suf_len = max(16, seq_len - pre_len - 18)
 
     if device.type == "cuda":
+        torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
 
     total_tokens = 0
@@ -603,10 +617,8 @@ def train_phase(
             print(f"Initialized {mode} projector weights from {resume_ckpt} (source mode={meta.get('mode')}); starting fresh optimizer.")
 
     projector.train()
-    if mode == "phase2":
-        dory_model.train()
-    else:
-        dory_model.eval()
+    # Keep dory_model in .train() mode so HF GradientCheckpointingLayer actually checkpoints blocks
+    dory_model.train()
 
     # Bucket dataset indices by num_loops_target so each forward uses one loop depth
     buckets: dict[int, list[int]] = {}
